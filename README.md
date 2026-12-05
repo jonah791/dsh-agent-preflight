@@ -38,7 +38,7 @@
 | `dsh-agent-guardian` | 崩溃自愈拉起前，`quick` 模式秒级放行 |
 | `dsh-agent-plugin-manager` | `preflight_check` 工具 → 同一核心；挂载/启停/改配置后强制完整试运行 |
 
-检查项（`checks` 的 9 个键）：
+检查项（`checks` 的 11 个键；`trialRun` / `presets` 仅 `full` 模式出现）：
 
 | 键 | 检查什么 |
 |----|---------|
@@ -50,6 +50,7 @@
 | `sessionLog` | 会话日志完整性——未知事件类型会让重启卡死（2026-08-26 事故） |
 | `peerDeps` | peer 依赖完整性（cordis / schemastery / dsh-tools 等缺失） |
 | `env` | 环境变量（`loadLayeredEnv` 语义：bootstrap-only 文件变量拒绝） |
+| `depLinks` | **依赖链接悬空**（v0.1.5 · 2026-12-05 事故扩面）：`self-plugins/*/node_modules/` 下（含合法 `@scope/` 一层）的 symlink 指向已不存在的路径。**WARN 级**——走 `pass()` 只打警告不阻断重启，因为悬空链接通常只让「下次构建」失败、不影响本次启动 |
 | `trialRun` | **真试运行**：spawn 一个完整 web（同 profile/凭据/DSH_HOME），对齐 harness 启动的 `assertEntriesLoaded` / `assertEntriesActivated` |
 | `presets` | **预设能不能激活**（v0.1.4 · 2026-10-19 `agent-preset/invalid` 事故扩面）：试运行实例里的探针问一次 `agentPresets.list()`，把每条 `broken` 上报成一行 `[preflight-preset-probe] {json}`；本项解析并裁决——**真 spawn 过就必须有上报**（fail-closed），短路/quick 用在飞诊断或如实报「未探测」 |
 

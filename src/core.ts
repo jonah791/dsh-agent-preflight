@@ -14,7 +14,7 @@
  *
  * @module dsh-agent-preflight/core
  */
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync, statfsSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, statfsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -179,6 +179,67 @@ export function pluginStaticCheck(cfg: Pick<PreflightCoreConfig, 'workspace' | '
       issues.push(name + ': 部署的是副本（' + real + '）——改源码与构建都不生效；'
         + '应在 profile/package.json 声明 "link:' + join(dir, name).replaceAll('\\', '/') + '" 并 pnpm install')
     }
+  }
+  return issues
+}
+
+/** ⑤d 依赖链接悬空（2026-12-05 事故驱动 · lh-750be576）。
+ *
+ * 事故：`dsh-research-ops/node_modules/@types/node` 是 symlink，指向
+ * `self-plugins/dsh-futures-ops/node_modules/@types/node`。2026-12-01 那个插件改名成
+ * `dsh-unified-ops`、旧目录删除 ⇒ 链接悬空 ⇒ `tsc` 报 "Cannot find type definition file
+ * for 'node'" ⇒ 该插件从 12-01 起编译不了，`lib/` 停在 12-01 14:50。
+ * 而 `npm test` 只跑 `node --test` 不编译 ⇒ **整条链静默**：四天后那次 P4 交付（+303 行）
+ * 从没上线过，测试却一直是绿的。当时 `find -xtype l` 全盘普查 173 个链接才发现就这一个坏的。
+ *
+ * 判据：`node_modules/<x>`（含 `<@scope>/<x>` 一层）是符号链接，而它指向的路径不存在。
+ *
+ * 为什么 WARN 不 FAIL：悬空链接通常**不影响重启**（`@types/*` 只在编译期用），影响的是
+ * 「下次改代码能不能构建」。而本检查跑在每次重启的预检里，误报会挡住重启（fail-closed
+ * 纪律见 pluginStaticCheck 头注）。它要治的是「没人看构建」——每次重启打一行警告就够了。
+ *
+ * 扫描范围刻意只有两层：node_modules 下可能几万文件，全递归会拖慢预检
+ * （实测 `find -xtype l` 全盘扫超时 120 秒；只查两层秒级完成）。
+ * `.pnpm` 跳过——pnpm 私有布局，链接悬空另有语义，且条目数量巨大。
+ *
+ * 已知盲区（本次刻意不修，范围控制）：`pluginStaticCheck` 的部署检查用 `existsSync(target)`
+ * 判存在，profile/node_modules/&lt;name&gt; 若是悬空链接会被判成「不存在」而跳过。那种情况下
+ * 插件根本加载不了、web 启动即失败，是**响亮的**失败，不需要这里兜。
+ */
+export function pluginDepLinkCheck(cfg: Pick<PreflightCoreConfig, 'workspace'>): string[] {
+  const issues: string[] = []
+  const root = join(cfg.workspace, 'self-plugins')
+  let plugins: string[] = []
+  try { plugins = readdirSync(root) } catch { return [] }
+  /** 扫一层；`@scope` 目录再下钻一层（depth 上限 2，防病态嵌套）。 */
+  const scan = (dir: string, label: string, depth: number): void => {
+    if (depth > 2) return
+    let entries: string[] = []
+    try { entries = readdirSync(dir) } catch { return }
+    for (const entry of entries) {
+      if (entry === '.pnpm') continue
+      const p = join(dir, entry)
+      let lst: ReturnType<typeof lstatSync>
+      try { lst = lstatSync(p) } catch { continue }
+      if (lst.isSymbolicLink()) {
+        // existsSync 跟随链接：目标不存在即 false（悬空）。吞错语义在此正合适。
+        if (!existsSync(p)) {
+          let target = '?'
+          try { target = readlinkSync(p) } catch { /* 读不到就报 ? */ }
+          issues.push(`${label}${entry} → ${target}（目标不存在，构建会失败）`)
+        }
+        continue
+      }
+      // 只下钻**合法 npm scope**（`@name`，name 仅小写字母/数字/连字符）。
+      // 带点号的一定不是 scope——真实数据首跑时报出的 17 条全是
+      // `@deepseek-ai.BAK-20260926-081113/` 这类 2026-09 的备份目录：
+      // 它们不参与构建（tsc 不会去那里找类型），内部链接悬空是预期的，
+      // 报出来只是噪音，而噪音会让真问题被略过。
+      if (lst.isDirectory() && /^@[a-z0-9-]+$/.test(entry)) scan(p, `${label}${entry}/`, depth + 1)
+    }
+  }
+  for (const name of plugins) {
+    scan(join(root, name, 'node_modules'), `${name}/node_modules/`, 1)
   }
   return issues
 }
@@ -957,6 +1018,14 @@ export async function runPreflightCore(cfg: PreflightCoreConfig, mode: 'full' | 
   const envIssues = envCheck(cfg)
   if (envIssues.length > 0) fail('env', envIssues.join('; '))
   else pass('env', '环境变量 OK')
+
+  // ⑤d 依赖链接悬空（2026-12-05 事故驱动 · lh-750be576）——WARN 级：走 pass() 不阻断重启
+  const dangling = pluginDepLinkCheck(cfg)
+  if (dangling.length > 0) {
+    const shown = dangling.slice(0, 5).join('; ')
+    const more = dangling.length > 5 ? ` …等 ${String(dangling.length)} 条` : ''
+    pass('depLinks', '依赖链接 OK（警告：' + shown + more + '）')
+  } else pass('depLinks', '依赖链接 OK')
 
   // 快速失败：静态/磁盘/profile/patch/日志/依赖/env 任一 FAIL 即拒（不浪费试运行）
   const hardFail = Object.values(checks).some((c) => !c.ok)
