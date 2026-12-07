@@ -202,15 +202,22 @@ export function pluginStaticCheck(cfg: Pick<PreflightCoreConfig, 'workspace' | '
  * （实测 `find -xtype l` 全盘扫超时 120 秒；只查两层秒级完成）。
  * `.pnpm` 跳过——pnpm 私有布局，链接悬空另有语义，且条目数量巨大。
  *
- * 已知盲区（本次刻意不修，范围控制）：`pluginStaticCheck` 的部署检查用 `existsSync(target)`
- * 判存在，profile/node_modules/&lt;name&gt; 若是悬空链接会被判成「不存在」而跳过。那种情况下
- * 插件根本加载不了、web 启动即失败，是**响亮的**失败，不需要这里兜。
+ * ⚠ 2026-12-07 事故后已覆盖 profile：原实现只扫 `self-plugins/<name>/node_modules/`，把
+ * `<dshHome>/profiles/<profile>/node_modules/` 明确列为「已知盲区」，理由是「悬空会让 web
+ * 启动即失败，是响亮的失败，不需要兜」。**那条判断是错的**：一次 WSL 侧 `pnpm install` 把
+ * 该目录下全部 82 个 `link:` 软链改写成 Linux 相对路径（`../E:/...`），预检其时已经报
+ * 「依赖链接 OK」，而重启后的真实表现是
+ * `Error: EACCES: permission denied, realpath '...node_modules'` ——一个**指向错误位置**的
+ * 错误码，读不出「有 82 个软链悬空」。响亮 ≠ 可诊断。故 profile 依赖根现在同扫。
+ *
+ * profile 根是**危险面最大**的一处：它是所有第三方插件与全部自研 `link:` 依赖的落点，
+ * 一旦批量悬空，整机插件面归零。
  */
-export function pluginDepLinkCheck(cfg: Pick<PreflightCoreConfig, 'workspace'>): string[] {
+export function pluginDepLinkCheck(cfg: Pick<PreflightCoreConfig, 'workspace' | 'dshHome' | 'profile'>): string[] {
   const issues: string[] = []
   const root = join(cfg.workspace, 'self-plugins')
   let plugins: string[] = []
-  try { plugins = readdirSync(root) } catch { return [] }
+  try { plugins = readdirSync(root) } catch { /* 没有 self-plugins 也要继续查 profile 根 */ }
   /** 扫一层；`@scope` 目录再下钻一层（depth 上限 2，防病态嵌套）。 */
   const scan = (dir: string, label: string, depth: number): void => {
     if (depth > 2) return
@@ -227,6 +234,18 @@ export function pluginDepLinkCheck(cfg: Pick<PreflightCoreConfig, 'workspace'>):
           let target = '?'
           try { target = readlinkSync(p) } catch { /* 读不到就报 ? */ }
           issues.push(`${label}${entry} → ${target}（目标不存在，构建会失败）`)
+          continue
+        }
+        // 目标**存在**不等于**是包**：`node_modules/<name>` 这个位置的定义就是「一个 npm 包」，
+        // 而包的定义是「有 package.json 的目录」。宿主删包时留下 `lib/`+`node_modules/`
+        // 的空壳目录，existsSync 照样 true —— 2026-12-08 实测 `agent-team-profile` 就是这形态：
+        // 目录在、包没了，预检却报「依赖链接 OK」。比悬空更隐蔽，因为报错点延后到 import 时。
+        let hasManifest = false
+        try { hasManifest = statSync(join(p, 'package.json')).isFile() } catch { hasManifest = false }
+        if (!hasManifest) {
+          let target = '?'
+          try { target = readlinkSync(p) } catch { /* 读不到就报 ? */ }
+          issues.push(`${label}${entry} → ${target}（目标在但缺 package.json：残留空壳，非 npm 包，引用会失败）`)
         }
         continue
       }
@@ -241,7 +260,84 @@ export function pluginDepLinkCheck(cfg: Pick<PreflightCoreConfig, 'workspace'>):
   for (const name of plugins) {
     scan(join(root, name, 'node_modules'), `${name}/node_modules/`, 1)
   }
+  // profile 依赖根：所有第三方插件与自研 link: 依赖的落点，悬空即整机插件面归零。
+  // 2026-12-07 事故证明这里是**最容易批量坏**的一处（一次 WSL 侧 install 改写 82 条）。
+  // 两个字段都可能缺（旧调用方只给 workspace）——缺任一就跳过，不拼出 `undefined/...` 的假路径。
+  if (cfg.dshHome !== undefined && cfg.profile !== undefined) {
+    scan(join(cfg.dshHome, 'profiles', cfg.profile, 'node_modules'), `${cfg.profile}/node_modules/`, 1)
+  }
   return issues
+}
+
+/**
+ * 插件备份健康（2026-12-08 · lh-710a56d6 驱动）。
+ *
+ * 事故形状：纪律「新建插件默认建仓并推送」**从来没有机制在检查**，于是每建一个插件就多一个
+ * 裸奔器官。记忆 `cc4683f4` 两度记录同一病：2026-10-09 只修了「已建仓未推」，没修「根本没建仓」。
+ *
+ * 分档判据（**WARN 级**，走 pass() 不阻断重启——备份缺失不影响本次启动，影响的是「磁盘没了就没了」）：
+ *   · 无 `.git` 且父仓未跟踪 ⇒ **红**（真零记录：本地删了/磁盘坏了就彻底没了）
+ *   · 无 `.git` 但父仓已跟踪 ⇒ **黄**（有本地记录、无异地）
+ *   · 有 `.git` 无 remote   ⇒ **黄**（同上，历史更完整但仍在同一块盘上）
+ *   · 有 `.git` 有 remote   ⇒ 不报
+ *
+ * 为什么不做「落后 upstream」这一档：那要访问网络（`git ls-remote`），预检每次重启都跑，
+ * 网络抖动会把 WARN 变成噪音，而噪音会让真问题被略过（同 pluginDepLinkCheck 的判据）。
+ * 只做**纯本地、零网络**的三档。
+ *
+ * @param cfg - 至少需要 workspace；`self-plugins` 不存在时返回空。
+ * @returns 每条一句话：插件名 + 档位 + 该做什么。
+ */
+export function pluginBackupCheck(cfg: Pick<PreflightCoreConfig, 'workspace'>): string[] {
+  const issues: string[] = []
+  const root = join(cfg.workspace, 'self-plugins')
+  let names: string[] = []
+  try { names = readdirSync(root) } catch { return [] }
+  for (const name of names) {
+    // 只算**插件**：没有 package.json 的目录（如空的 docs/）不是器官，不报。
+    const dir = join(root, name)
+    let isDir = false
+    try { isDir = statSync(dir).isDirectory() } catch { continue }
+    if (!isDir || !existsSync(join(dir, 'package.json'))) continue
+    const hasGit = existsSync(join(dir, '.git'))
+    if (hasGit) {
+      // `.git` 可能是目录（普通仓）也可能是文件（worktree/submodule 指针），两者都读 config。
+      let hasRemote = false
+      try {
+        hasRemote = /\[remote\s/.test(readFileSync(join(dir, '.git', 'config'), 'utf8'))
+      } catch {
+        // worktree 形态：.git 是文件，指向真实 gitdir。读不到就**不声称**它有 remote。
+        hasRemote = false
+      }
+      if (!hasRemote) issues.push(`${name}：有 .git 但无 remote（仅本地记录，磁盘坏了即丢）`)
+      continue
+    }
+    // 无 .git：看父仓是否跟踪。用 `.git` 存在与否判断「父仓」——不由本函数执行 git 命令。
+    const parentTracked = isPathTrackedByParentGit(cfg.workspace, join('self-plugins', name))
+    if (parentTracked === false) issues.push(`${name}：★ 无 .git 且父仓未跟踪（零备份，删除或磁盘故障即永久丢失）`)
+    else if (parentTracked === true) issues.push(`${name}：无 .git 但父仓已跟踪（有本地记录，无异地）`)
+    // parentTracked === undefined ⇒ 判不了，不猜（同「没有证据≠证据为空」纪律）
+  }
+  return issues
+}
+
+/**
+ * 该路径是否被父仓跟踪（纯文件读取，不 spawn git）。
+ *
+ * 判据：存在 `<root>/.git` 说明这是 git 工作区；再用 `<root>/.git/index` 里是否出现该路径前缀
+ * 判断跟踪。索引是二进制、路径以 NUL 分隔，直接按字节找子串即可——宁可**漏报**（找不到就说
+ * undefined 不猜）也不误报成「已跟踪」。
+ *
+ * @returns true=已跟踪 / false=确认未跟踪 / undefined=判不了（无父仓、无索引、读失败）
+ */
+function isPathTrackedByParentGit(root: string, relPath: string): boolean | undefined {
+  const gitDir = join(root, '.git')
+  if (!existsSync(gitDir)) return undefined
+  let index: Buffer
+  try { index = readFileSync(join(gitDir, 'index')) } catch { return undefined }
+  // git index 里路径用 '/' 分隔（Windows 上也是），末尾不带斜杠。
+  const needle = Buffer.from(relPath.replace(/\\/gu, '/'), 'utf8')
+  return index.includes(needle)
 }
 
 /** ⑥ 配置文件可解析性（2026-09-17 扩范围 · BOM 事故驱动）。
@@ -1026,6 +1122,14 @@ export async function runPreflightCore(cfg: PreflightCoreConfig, mode: 'full' | 
     const more = dangling.length > 5 ? ` …等 ${String(dangling.length)} 条` : ''
     pass('depLinks', '依赖链接 OK（警告：' + shown + more + '）')
   } else pass('depLinks', '依赖链接 OK')
+
+  // ⑤e 插件备份健康（2026-12-08 · lh-710a56d6）——WARN 级：备份缺失不影响本次启动
+  const unbacked = pluginBackupCheck(cfg)
+  if (unbacked.length > 0) {
+    const shown = unbacked.slice(0, 4).join('; ')
+    const more = unbacked.length > 4 ? ` …等 ${String(unbacked.length)} 个` : ''
+    pass('pluginBackup', '插件备份 OK（警告：' + shown + more + '）')
+  } else pass('pluginBackup', '插件备份 OK')
 
   // 快速失败：静态/磁盘/profile/patch/日志/依赖/env 任一 FAIL 即拒（不浪费试运行）
   const hardFail = Object.values(checks).some((c) => !c.ok)

@@ -1,7 +1,7 @@
 {
   "name": "dsh-agent-preflight",
-  "version": "0.1.5",
-  "description": "沙盒预检插件（从 dsh-agent-watch 拆分）：重启/启动前强制预检服务——① 插件静态健康（lib/src 时效）② 磁盘 ③ profile manifest ④ patch 文件 ⑤ 会话日志完整性 ⑥ peer 依赖 ⑦ 环境变量 ⑧ **配置文件可解析性**（BOM / 非法 JSON——2026-09-17 BOM 事故扩范围）⑨ 试运行组合加载（对齐 harness 启动检查 assertEntriesLoaded/Activated）；⑩ **预设激活诊断**（v0.1.4 · 试运行实例回问 agentPresets，拦 agent-preset/invalid——「能启动」≠「能建会话」）；⑪ **依赖链接悬空**（v0.1.5 · node_modules 里的 symlink 指向已不存在的路径——2026-12-05 事故：插件改名后 @types/node 悬空，tsc 编译失败四天无人知，而 npm test 只跑 node --test 不编译 ⇒ 整条链静默。WARN 级不阻断重启）。提供 preflight(workspace, mode) 服务供哨兵/守卫消费。（只提供 service，不注册工具）",
+  "version": "0.1.6",
+  "description": "沙盒预检插件（从 dsh-agent-watch 拆分）：重启/启动前强制预检服务——① 插件静态健康（lib/src 时效）② 磁盘 ③ profile manifest ④ patch 文件 ⑤ 会话日志完整性 ⑥ peer 依赖 ⑦ 环境变量 ⑧ **配置文件可解析性**（BOM / 非法 JSON——2026-09-17 BOM 事故扩范围）⑨ 试运行组合加载（对齐 harness 启动检查 assertEntriesLoaded/Activated）；⑩ **预设激活诊断**（v0.1.4 · 试运行实例回问 agentPresets，拦 agent-preset/invalid——「能启动」≠「能建会话」）；⑪ **依赖链接健康**（v0.1.6 · 判据三档：symlink 指向不存在的路径 / symlink 目标在但**缺 package.json** 的残留空壳 / 扫描范围含 profile 依赖根。2026-12-05 事故：插件改名后 @types/node 悬空，tsc 编译失败四天无人知，而 npm test 只跑 node --test 不编译 ⇒ 整条链静默；2026-12-07 事故：WSL 侧 install 把 82 条 link: 软链改写成 Linux 路径、预检却报 OK；2026-12-08：宿主删包留下 lib/+node_modules/ 空壳，existsSync 照样 true。WARN 级不阻断重启）；⑫ **插件备份健康**（v0.1.6 · 三档：无 .git 且父仓未跟踪=红 / 无 .git 但父仓已跟踪=黄 / 有 .git 无 remote=黄；纯本地零网络，父仓跟踪用 .git/index 字节匹配不 spawn git，WARN 级）。提供 preflight(workspace, mode) 服务供哨兵/守卫消费。（只提供 service，不注册工具）",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
