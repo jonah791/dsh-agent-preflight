@@ -15,8 +15,15 @@
  *   Q1 线上跑的是哪个构建 → `build`（`<version>@<模块 mtime ms>`）+ `builds[]`（自建 + 试运行 bin）
  *   Q2 谁发起             → `caller`（调用栈首个非本插件帧）+ `pid`
  *   Q3 断在哪一段         → `phase` 枚举 + `error`（`classifyTrialFailure` 断点分类）
- *   Q4 结果质量           → `verdict` / `failedChecks[]` / `shortcut`（现有实例健康短路）
+ *   Q4 结果质量           → `verdict` / `failedChecks[]` / `warnedChecks[]` / `shortcut`（现有实例健康短路）
  *   Q5 耗时与预算         → `durationMs`（trialRun 阶段 = 试运行实耗，verdict = 全程）
+ *
+ * ⚠ `warnedChecks[]` 是 2026-12-10 补的（lh-750be576 观察期空转事故驱动）：此前 WARN 级读数
+ * 只活在 `checks[key].detail` 文本里——`depLinks` / `pluginBackup` / `peerDeps` 三项**永远 pass()**，
+ * 有警告时也只在 detail 里写「（警告：…）」。而轨迹只留 `failedChecks` ⇒ 「观察 N 次重启里
+ * 有没有这类警告」**无法回溯**，只能靠人当场看输出。5 天观察期因此一行留痕都没有。
+ * 判据沿用既有约定：`ok===true` 且 `detail` 含「（警告：」⇒ 记入 `warnedChecks`。
+ * 不改任何判定（`ok` 不动），只是把已有的信号搬进可回溯的载体。
  *
  * 观测绝不反噬主流程（技能 C4）：全部 IO 失败吞错并返回 `false`，预检结论不受影响。
  *
@@ -58,6 +65,11 @@ export interface PreflightTraceEntry {
   verdict?: 'PASS' | 'FAIL'
   /** 失败检查项键（仅 verdict=FAIL）。 */
   failedChecks?: string[]
+  /**
+   * 带警告的检查项键（verdict 阶段；`ok===true` 但 detail 含「（警告：」）。
+   * 记它的理由见模块头注：WARN 级读数若不进轨迹，「观察几次重启里有没有警告」无法回溯。
+   */
+  warnedChecks?: string[]
   /** 试运行是否被短路（现有实例健康 → 跳过 spawn，Q4 判「慢路径 vs 短路」）。 */
   shortcut?: boolean
   /** 失败原因 / 断点分类（trialRun/end 失败、verdict=FAIL）。 */
@@ -166,6 +178,7 @@ export function serializeTraceEntry(entry: PreflightTraceEntry): string {
     durationMs: entry.durationMs,
     ...(entry.verdict !== undefined ? { verdict: entry.verdict } : {}),
     ...(entry.failedChecks !== undefined ? { failedChecks: entry.failedChecks } : {}),
+    ...(entry.warnedChecks !== undefined ? { warnedChecks: entry.warnedChecks } : {}),
     ...(entry.shortcut !== undefined ? { shortcut: entry.shortcut } : {}),
     ...(entry.error !== undefined ? { error: entry.error } : {}),
     ...(entry.caller !== undefined ? { caller: entry.caller } : {}),

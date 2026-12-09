@@ -1042,6 +1042,25 @@ export function formatChecks(pass_: boolean, checks: Record<string, { ok: boolea
 }
 
 /**
+ * 挑出「带警告但通过」的检查项键——WARN 级读数的可回溯载体（2026-12-10 · lh-750be576）。
+ *
+ * 判据：`ok===true` 且 `detail` 含「（警告：」。这是既有的约定形态——`depLinks` /
+ * `pluginBackup` / `peerDeps` 三项**永远 pass()**，有警告时只在 detail 里写「（警告：…）」。
+ * 抽成独立函数是为了能被单独检验（不必跑整个预检流程就能验字符串判据的边界）。
+ *
+ * 为什么不给 checks 加 `warn?: boolean` 字段：那会波及所有消费者（`PreflightResult.checks`
+ * 的类型、formatChecks、各处 pass() 调用点），而本改动只做一件事——把已有信号搬进轨迹，
+ * 不动任何判定。约定与类型改动是两件不同的事，不合并做。
+ */
+export function collectWarnedChecks(
+  checks: Record<string, { ok: boolean; detail: string }>,
+): string[] {
+  return Object.entries(checks)
+    .filter(([, c]) => c.ok && c.detail.includes('（警告：'))
+    .map(([key]) => key)
+}
+
+/**
  * 主预检入口（共享核心）。mode=full 含试运行（主动重启/组合变更）；
  * mode=quick 仅静态+磁盘+会话日志（崩溃自愈，毫秒级）。fail-closed。
  * probeExistingFirst 只影响 full 模式：true=现有实例健康短路（当前组合检查），
@@ -1062,12 +1081,19 @@ export async function runPreflightCore(cfg: PreflightCoreConfig, mode: 'full' | 
     preflightTrace({ mode, build: OWN_BUILD, builds, caller, ...entry })
   const finish = (result: PreflightResult): PreflightResult => {
     const failedChecks = Object.entries(result.checks).filter(([, c]) => !c.ok).map(([key]) => key)
+    // WARN 级读数也必须进轨迹（2026-12-10 · lh-750be576 观察期空转驱动）：
+    // depLinks / pluginBackup / peerDeps 三项**永远 pass()**，有警告时只在 detail 里写「（警告：…）」。
+    // 只记 failedChecks 的话，「观察 N 次重启里有没有这类警告」无法回溯——实测 5 天观察期
+    // 一行留痕都没有（trace 6724 行无一含 depLink），只能靠人当场看输出。
+    // 判据沿用既有约定（ok=true 且 detail 含「（警告：」），不改任何判定。
+    const warnedChecks = collectWarnedChecks(result.checks)
     const firstDetail = result.checks[failedChecks[0] ?? '']?.detail ?? ''
     trace({
       phase: 'verdict',
       durationMs: Date.now() - startedAt,
       verdict: result.pass ? 'PASS' : 'FAIL',
       ...(failedChecks.length > 0 ? { failedChecks } : {}),
+      ...(warnedChecks.length > 0 ? { warnedChecks } : {}),
       ...(firstDetail !== '' ? { error: firstDetail.slice(0, 300) } : {}),
     })
     return result

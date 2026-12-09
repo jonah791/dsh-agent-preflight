@@ -54,9 +54,9 @@ test('serializeTraceEntry：单行 + 键序固定 + 缺省字段不污染', () =
     'atMs', 'phase', 'mode', 'build', 'pid', 'builds', 'durationMs', 'verdict',
   ])
   const full = JSON.parse(serializeTraceEntry(base({
-    verdict: 'FAIL', failedChecks: ['trialRun'], shortcut: false, error: 'timeout: HTTP 探活超时', caller: 'x.js:1',
+    verdict: 'FAIL', failedChecks: ['trialRun'], warnedChecks: ['depLinks'], shortcut: false, error: 'timeout: HTTP 探活超时', caller: 'x.js:1',
   })))
-  assert.deepEqual(Object.keys(full).slice(7), ['verdict', 'failedChecks', 'shortcut', 'error', 'caller'])
+  assert.deepEqual(Object.keys(full).slice(7), ['verdict', 'failedChecks', 'warnedChecks', 'shortcut', 'error', 'caller'])
 })
 
 test('parseTraceEntries：坏行/半行/空行/null 全部跳过，不抛', () => {

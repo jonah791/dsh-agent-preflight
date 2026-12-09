@@ -35,6 +35,6 @@
     "prepare": "node node_modules/typescript/bin/tsc -p tsconfig.json",
     "build": "node node_modules/typescript/bin/tsc -p tsconfig.json",
     "typecheck": "node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
-    "test": "node --test \"tests/*.test.mjs\""
+    "test": "node node_modules/typescript/bin/tsc -p tsconfig.json && node --test \"tests/*.test.mjs\""
   }
 }
