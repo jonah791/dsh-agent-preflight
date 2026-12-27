@@ -14,7 +14,7 @@
   <a href="https://github.com/jonah791/dsh-agent-preflight"><img src="https://img.shields.io/badge/version-0.1.2-blue" alt="version"></a>
   <img src="https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-orange" alt="license">
   <img src="https://img.shields.io/badge/TypeScript-3178C6" alt="TypeScript">
-  <img src="https://img.shields.io/badge/tests-50%20passed-brightgreen" alt="tests">
+  <img src="https://img.shields.io/badge/tests-106%20passed-brightgreen" alt="tests">
 </p>
 
 **一句话**：重启前的**保险丝**——在任何「把当前实例换成新实例」的不可逆动作之前，先真的加载一次新组合，加载不起来就拦住（fail-closed）。
@@ -38,7 +38,7 @@
 | `dsh-agent-guardian` | 崩溃自愈拉起前，`quick` 模式秒级放行 |
 | `dsh-agent-plugin-manager` | `preflight_check` 工具 → 同一核心；挂载/启停/改配置后强制完整试运行 |
 
-检查项（`checks` 的 11 个键；`trialRun` / `presets` 仅 `full` 模式出现）：
+检查项（`checks` 的键；`trialRun` / `skillMirrorDrift` 仅 `full` 模式出现，`quick` 不执行这两项）：
 
 | 键 | 检查什么 |
 |----|---------|
@@ -51,12 +51,17 @@
 | `peerDeps` | peer 依赖完整性（cordis / schemastery / dsh-tools 等缺失） |
 | `env` | 环境变量（`loadLayeredEnv` 语义：bootstrap-only 文件变量拒绝） |
 | `depLinks` | **依赖链接悬空**（v0.1.5 · 2026-12-05 事故扩面）：`self-plugins/*/node_modules/` 下（含合法 `@scope/` 一层）的 symlink 指向已不存在的路径。**WARN 级**——走 `pass()` 只打警告不阻断重启，因为悬空链接通常只让「下次构建」失败、不影响本次启动 |
+| `pluginBackup` | **插件备份健康**（v0.1.6）：无 `.git` 且父仓未跟踪 / 无 `.git` 但父仓已跟踪 / 有 `.git` 无 remote 三档；纯本地零网络，**WARN 级**走 `pass()` |
+| `toolDomainHealth` | **工具域静态健康**（WP3 · 2026-12-27 · **WARN 级**，`quick`/`full` 都跑）：读 profile patch 的 `preset-alice-v4.config.plugins` 中 `toolface.config.domains`，再按 toolface 的同序合并技能根 `tools.yml`（user 先于 `DSH_HOME/skills`，同名 `tools.yml` 覆盖 config）→ 检出**等价重复域**（已证实的 6 组旧名/规范名、域名规范化同名、patterns 集合完全等价；`everything: ['*']` 兜底域、与 resident 重叠、常见通配均不误报）与**已知悬空模式**（静态清单 `wsl_*` / `wq_*` / `quant_*` / `cordis_inspect_*`，命中时带域/模式/原因）。**静态已知清单，不是实时工具枚举**；profile patch 缺失/坏 YAML/无 preset 时 fail-open 为「未检查（不可判定：…）」，不制造假告警 |
+| `skillMirrorDrift` | **技能真源/镜像漂移**（WP3 · 2026-12-27 · **WARN 级，仅 `full`**）：对齐 `repos/alice-self-assets/scripts/sync-skills.ps1 -Check`——真源 `<home>/.agents/skills`（加上存在的 `<workspace>/.agents/skills`、`<dshHome>/skills`）对镜像 `<workspace>/repos/alice-self-assets/skills`，比技能名单（真源独有/镜像独有）与逐文件 SHA-256（内容差异/缺失、镜像多出文件、真源间同名冲突）；两侧跳过 `*.bak*` / `*.new*` / `*.tmp*` / `*.draft*` / `*.orig*` / `*.rej` 临时文件、点开头顶层目录与顶层非技能文件。镜像或真源不存在/不可读时 fail-open 为「未检查（不可判定：…）」。**`quick` 不执行，也不出现该键** |
 | `trialRun` | **真试运行**：spawn 一个完整 web（同 profile/凭据/DSH_HOME），对齐 harness 启动的 `assertEntriesLoaded` / `assertEntriesActivated` |
 | `presets` | **预设能不能激活**（v0.1.4 · 2026-10-19 `agent-preset/invalid` 事故扩面）：试运行实例里的探针问一次 `agentPresets.list()`，把每条 `broken` 上报成一行 `[preflight-preset-probe] {json}`；本项解析并裁决——**真 spawn 过就必须有上报**（fail-closed），短路/quick 用在飞诊断或如实报「未探测」 |
+| `memory` | 本进程内存读数（heapUsed / heapTotal / RSS；只报告，不拦截） |
 
 > `full` 模式默认 `probeExistingFirst: true`：先探活现有实例端口，**HTTP 2xx/401/403 = 当前组合可加载的活证据** → 直接 PASS（毫秒级，不 spawn 重复实例）。仅当现有实例不健康时才走完整试运行。组合变更场景（挂载/启停/改配置后）应传 `false` 强制完整试运行。
 > ⚠ **短路只证明「在这个端口上活着的那份组合可用」**，不证明磁盘上的组合可用：`plugin-manager` 在「有未验证的新构建（self-plugins 的 `lib` 或 **profile 的 patch / package.json** 比本进程新）」时会强制 `probeExistingFirst=false`。
 > ⚠ `presets` 的三态（互不掩盖）：真 spawn 却没上报 ⇒ **FAIL**；没 spawn 也没在飞诊断 ⇒ PASS + **自报未探测**（它不构成证据）；该组合无预设注册表 ⇒ PASS + 自报无预设可检。
+> **两项新增黄灯的口径（2026-12-27 · WP3）**：`toolDomainHealth` / `skillMirrorDrift` 都**永远 `pass()`**，有命中时 detail 写「（警告：…」→ 现有 `collectWarnedChecks` 自动把它们收进 verdict 轨迹的 `warnedChecks[]`；`checks` 里仍是 `ok:true`、`failedChecks` 不含它们、总 `pass` 不被拉红。无命中时 detail 不含「警告」；不可判定时写「未检查（不可判定：…）」，同样不进 `warnedChecks`。`quick` 只含 `toolDomainHealth`，没有 `trialRun`/`skillMirrorDrift` 键。
 
 ## 快速开始
 
@@ -115,6 +120,11 @@ tail -2 "$DSH_HOME/preflight-trace.jsonl"     # 期望：出现 verdict 行，ve
 | `livePresetProbe` | `undefined` | 短路/quick 模式下的**在飞组合**预设诊断供给（web 内 plugin-manager 传 `() => collectPresetReport(ctx)`）；缺省 ⇒ 未探测（如实披露，不冒充验证） |
 | `trialArgs` | `[]` | 试运行额外 **launcher** 级参数（如 `--patch <overlay>`）。⚠ 位置在 app 参数**之前**：`dsh --profile <p> [launcher options] --port <n> --no-open`；排在 `--port` 之后会被 web app 读成未知选项并立即退出（2026-10-19 实测踩过） |
 
+核心层两项黄灯还有可选覆盖（`PreflightCoreConfig`，测试/非默认布局用；正常组合零配置）：
+
+- `toolDomainHealth.patchPath`（缺省 `<dshHome>/profiles/<profile>/cordis.patch.yml`，不存在再退 `<workspace>/.dsh/profiles/<profile>/cordis.patch.yml`）与 `.skillRoots`（缺省 `[<home>/.agents/skills, <dshHome>/skills]`）；
+- `skillMirrorDrift.sources`（缺省 `[<home>/.agents/skills, <workspace>/.agents/skills, <dshHome>/skills]`，存在者才扫描）与 `.mirror`（缺省 `<workspace>/repos/alice-self-assets/skills`）。
+
 ## 落盘与自证（出问题时先看这里）
 
 每次预检落一行 JSONL 到 **`<DSH_HOME>/preflight-trace.jsonl`**（`DSH_HOME` 缺省 `~/.dsh`）：
@@ -168,7 +178,7 @@ tail -3 "$DSH_HOME/preflight-trace.jsonl"
 npm test        # = node --test "tests/*.test.mjs"（跑 lib/ 产物，需先 npm run build）
 ```
 
-**45 例离线测试全部通过**（`# pass 45 / # fail 0`）+ **2 例端到端**（默认 SKIP，`PREFLIGHT_E2E=1` 才跑）：
+**106 例离线测试全部通过**（`# pass 106 / # fail 0`）+ **2 例端到端**（默认 SKIP，`PREFLIGHT_E2E=1` 才跑）：
 
 | 文件 | 覆盖 |
 |------|------|
@@ -177,7 +187,9 @@ npm test        # = node --test "tests/*.test.mjs"（跑 lib/ 产物，需先 np
 | `tests/trial-deadline.test.mjs` | 试运行截止裁决 `decideTrialDeadline`：**尸体样本取自事故现场**（90s 到期但 6.9s 前仍有输出 → 延长而非判死）、真静默 → 判死并点名「卡死非慢启动」、硬上限优先于推进、三处边界（静默 == 推进窗口、`elapsed == 硬上限`、延长链不越过硬上限） |
 | `tests/wiring.test.mjs` | 端到端接线：`quick` 模式真实落盘 `start → verdict`（**无 trialRun 阶段**）；`full` 模式静态项全过 → 出现 `trialRun/begin` 与 `trialRun/end`（含断点分类） |
 | `tests/preset-probe.test.mjs` | 预设探针判据（2026-10-19 新增，14 例）：解析（噪日志中取行 / 坏行跳过 / 多行取最后 / 结构不合法不算上报 / 脏条目丢弃）· 三态裁决（真 spawn 未上报 ⇒ **FAIL**；未探测 ⇒ PASS+自报；无预设服务 ⇒ PASS+自报）· **尸体样本**：`agent-preset/invalid` 事故逐字文案必须判红且带 id 与原因原文 |
-| `tests/e2e-preset-probe.test.mjs` | **端到端标定**（默认 SKIP，`PREFLIGHT_E2E=1`）：真实 web profile 上跑两次 `runPreflightCore`——绿例（不加 overlay ⇒ 全预设可激活）与**尸体例**（`tests/fixtures/corpse-broken-preset.overlay.yml` 经 `--patch` 注入「同 scope 重名注册」的预设 ⇒ `presets` 必须红，其余 9 项全 ok） |
+| `tests/tool-domain-health.test.mjs` | **工具域静态健康**（2026-12-27 新增）：旧 30 域现场复现（6 组等价重复 + 6 处已知悬空全检出）、清理后合法 22 域零告警（`everything` 兜底域 / resident 重叠 / 常见通配不误报）、规范化同名与 patterns 等价判据、局部 YAML（BOM/CRLF/注释/多行 flow/块序列/引号）与缺文件/坏 YAML/坏 tools.yml 的 fail-open |
+| `tests/skill-mirror-drift.test.mjs` | **技能镜像漂移**（2026-12-27 新增）：一致零告警且临时文件两侧跳过、真源/镜像独有技能 + 内容差异/缺失/多出文件、真源间同名冲突、镜像不存在/真源全缺的 unknown；接线证 `quick` 不出现 `skillMirrorDrift`、`full` 出现；漂移只进 `warnedChecks` 且 `checks.*.ok=true`、总 `pass=true` 不红；一致/缺镜像/坏 patch 均不假告警 |
+| `tests/e2e-preset-probe.test.mjs` | **端到端标定**（默认 SKIP，`PREFLIGHT_E2E=1`）：真实 web profile 上跑两次 `runPreflightCore`——绿例（不加 overlay ⇒ 全预设可激活）与**尸体例**（`tests/fixtures/corpse-broken-preset.overlay.yml` 经 `--patch` 注入「同 scope 重名注册」的预设 ⇒ `presets` 必须红，其余项全 ok） |
 
 **离线用例**无网络依赖、无真实外部服务依赖：测试链路由注入式配置 + 临时目录驱动，不 spawn 真 web。**端到端用例**（`e2e-preset-probe.test.mjs`，默认 SKIP）例外——它刻意 spawn 真 web（真实组合的标定，证据只能从那里来），并按平台在 Windows 侧运行（`bin.js` 的绝对路径 + `node`）。
 
@@ -188,6 +200,7 @@ npm test        # = node --test "tests/*.test.mjs"（跑 lib/ 产物，需先 np
 - **「超时」不等于「卡死」**：负载下启动可能很慢但仍在推进。`trialProgressWindowMs` 用「窗口内有输出」区分慢启动与真卡死，`trialHardMaxMs` 作为不可突破的兜底——**判死必须有硬上限，判活必须有推进证据**，两者缺一都会误判。
 - **判据单一真源（D1）**：检查逻辑全部在 `core.ts`（模块级导出、零 `ctx` 依赖），服务壳与 `preflight_check` 工具共用。**禁止在消费方复制一份判据**——两处各自维护「什么算通过」必然漂移。
 - **观测不反噬**：轨迹写入是纯副作用，失败不影响判定，也不抛。排障时若轨迹缺失，先怀疑 `DSH_HOME` 不可写，而不是怀疑预检本身。
+- **两项黄灯只报告部署卫生，不拦截重启**：工具域检查基于静态已知清单（不伪称实时枚举全部工具）；镜像检查只在 `full` 执行、对齐 `sync-skills.ps1 -Check`，不可判定时诚实披露而非冒充健康；命中只进 `warnedChecks`，不改变总 `pass`/`failedChecks`。
 
 ### 安全与边界（重要）
 

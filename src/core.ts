@@ -30,6 +30,14 @@ import {
   readPackageVersion,
   type PreflightTraceEntry,
 } from './trace.ts'
+import {
+  skillMirrorDriftCheck,
+  toolDomainHealthCheck,
+  type SkillMirrorDriftOptions,
+  type ToolDomainHealthOptions,
+} from './static-health.ts'
+
+export * from './static-health.ts'
 
 // require 基准：本文件物理位置（link 依赖/跨包 import 下依然正确）
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -92,6 +100,10 @@ export interface PreflightCoreConfig {
    * 用一个临时 overlay 造出「预设里有重名注册」的尸体组合，验证预设探针真的会红。
    */
   trialArgs?: readonly string[]
+  /** 工具域静态健康检查（WP3 黄灯）的可选覆盖；缺省从 cfg 的 dshHome/profile/workspace 推导。 */
+  toolDomainHealth?: ToolDomainHealthOptions
+  /** 技能真源/镜像漂移检查（WP3 黄灯，仅 full）的可选覆盖；缺省从 cfg 推导。 */
+  skillMirrorDrift?: SkillMirrorDriftOptions
   /** 日志回调（缺省静默）。 */
   log?: (msg: string) => void
 }
@@ -1156,6 +1168,31 @@ export async function runPreflightCore(cfg: PreflightCoreConfig, mode: 'full' | 
     const more = unbacked.length > 4 ? ` …等 ${String(unbacked.length)} 个` : ''
     pass('pluginBackup', '插件备份 OK（警告：' + shown + more + '）')
   } else pass('pluginBackup', '插件备份 OK')
+
+  // ⑤f 工具域静态健康（WP3 · 2026-12-27）——WARN 级：走 pass() 不阻断重启；
+  // quick/full 都跑（只读 profile patch 与少量 tools.yml，毫秒级）。不可判定时诚实披露，不制造假警告。
+  {
+    const health = toolDomainHealthCheck(cfg)
+    if (health.status === 'warn') {
+      pass('toolDomainHealth', '工具域配置健康 OK（警告：' + health.detail + '）')
+    } else if (health.status === 'unknown') {
+      pass('toolDomainHealth', '工具域配置健康未检查（不可判定：' + health.detail + '）')
+    } else {
+      pass('toolDomainHealth', '工具域配置健康 OK（' + health.detail + '）')
+    }
+  }
+
+  // ⑤g 技能真源/镜像漂移（WP3 · 2026-12-27）——WARN 级，且**仅 full 模式执行**（不拖慢 quick）。
+  if (mode === 'full') {
+    const drift = skillMirrorDriftCheck(cfg)
+    if (drift.status === 'warn') {
+      pass('skillMirrorDrift', '技能镜像检查 OK（警告：' + drift.detail + '）')
+    } else if (drift.status === 'unknown') {
+      pass('skillMirrorDrift', '技能镜像漂移未检查（不可判定：' + drift.detail + '）')
+    } else {
+      pass('skillMirrorDrift', '技能镜像检查 OK（' + drift.detail + '）')
+    }
+  }
 
   // 快速失败：静态/磁盘/profile/patch/日志/依赖/env 任一 FAIL 即拒（不浪费试运行）
   const hardFail = Object.values(checks).some((c) => !c.ok)
